@@ -404,6 +404,13 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		convertToLlm: convertToLlmWithBlockImages,
 		streamFn: async (model, context, options) => {
 			const requestOptions = buildRequestOptions(options);
+			// Summaries bypass the agent loop's callback option construction.
+			// Use current Agent callbacks only when the caller omitted the key.
+			if (!Object.hasOwn(options ?? {}, "onPayload")) requestOptions.onPayload = agent.onPayload;
+			if (!Object.hasOwn(options ?? {}, "onResponse")) requestOptions.onResponse = agent.onResponse;
+			if (!Object.hasOwn(options ?? {}, "onProviderStreamEvent")) {
+				requestOptions.onProviderStreamEvent = agent.onProviderStreamEvent;
+			}
 			// Compaction and summaries use their own routing ids; only session requests
 			// replace the cache entry, so warming restarts from them. Keep warming while
 			// the current transcript still extends the request's prefix. Agent state may

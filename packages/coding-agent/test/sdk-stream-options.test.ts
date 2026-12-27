@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Agent } from "@earendil-works/pi-agent-core";
 import {
 	type Api,
 	type AssistantMessage,
@@ -85,6 +86,7 @@ describe("createAgentSession stream options", () => {
 		requestOptions: SimpleStreamOptions = {},
 		extensionFactory?: ExtensionFactory,
 		providerEvent?: unknown,
+		configureAgent?: (agent: Agent) => void,
 	): Promise<SimpleStreamOptions | undefined> {
 		const model = createModel(api);
 		const settingsManager = SettingsManager.inMemory(settings);
@@ -130,6 +132,7 @@ describe("createAgentSession stream options", () => {
 		});
 
 		try {
+			configureAgent?.(session.agent);
 			if (providerEvent === undefined) {
 				const stream = await session.agent.streamFunction(
 					model,
@@ -146,6 +149,88 @@ describe("createAgentSession stream options", () => {
 			modelRegistry.unregisterProvider(model.provider);
 		}
 	}
+
+	// Summaries bypass agent-loop request callback construction.
+	it("supplies current native extension callbacks to summary requests", async () => {
+		const responses: number[] = [];
+		const events: unknown[] = [];
+		const options = await captureStreamOptions("openai-completions", {}, {}, (pi) => {
+			pi.on("before_provider_request", (event) => {
+				if (typeof event.payload === "object" && event.payload !== null) {
+					return { ...event.payload, transformed: true };
+				}
+			});
+			pi.on("after_provider_response", (event) => {
+				responses.push(event.status);
+			});
+			pi.on("provider_stream_event", (event) => {
+				events.push(event.data);
+			});
+		});
+		expect(options?.onPayload).toBeTypeOf("function");
+		expect(options?.onResponse).toBeTypeOf("function");
+		expect(options?.onProviderStreamEvent).toBeTypeOf("function");
+		expect(await options?.onPayload?.({ original: true }, createModel("openai-completions"))).toEqual({
+			original: true,
+			transformed: true,
+		});
+		await options?.onResponse?.({ status: 200, headers: {} }, createModel("openai-completions"));
+		await options?.onProviderStreamEvent?.({ observed: true }, createModel("openai-completions"));
+		expect(responses).toEqual([200]);
+		expect(events).toEqual([{ observed: true }]);
+	});
+
+	it("uses current public callbacks and respects their removal", async () => {
+		const onPayload = () => ({ replaced: true });
+		const onResponse = async () => {};
+		const onProviderStreamEvent = async () => {};
+		const options = await captureStreamOptions("openai-completions", {}, {}, undefined, undefined, (agent) => {
+			agent.onPayload = onPayload;
+			agent.onResponse = onResponse;
+			agent.onProviderStreamEvent = onProviderStreamEvent;
+		});
+		expect(options?.onPayload).toBe(onPayload);
+		expect(options?.onResponse).toBe(onResponse);
+		expect(options?.onProviderStreamEvent).toBe(onProviderStreamEvent);
+		const removed = await captureStreamOptions("openai-completions", {}, {}, undefined, undefined, (agent) => {
+			agent.onPayload = undefined;
+			agent.onResponse = undefined;
+			agent.onProviderStreamEvent = undefined;
+		});
+		expect(removed?.onPayload).toBeUndefined();
+		expect(removed?.onResponse).toBeUndefined();
+		expect(removed?.onProviderStreamEvent).toBeUndefined();
+	});
+
+	it("preserves explicit request callbacks including explicit undefined", async () => {
+		const onPayload = () => ({ explicit: true });
+		const onResponse = async () => {};
+		const onProviderStreamEvent = async () => {};
+		const options = await captureStreamOptions(
+			"openai-completions",
+			{},
+			{
+				onPayload,
+				onResponse,
+				onProviderStreamEvent,
+			},
+		);
+		expect(options?.onPayload).toBe(onPayload);
+		expect(options?.onResponse).toBe(onResponse);
+		expect(options?.onProviderStreamEvent).toBe(onProviderStreamEvent);
+		const removed = await captureStreamOptions(
+			"openai-completions",
+			{},
+			{
+				onPayload: undefined,
+				onResponse: undefined,
+				onProviderStreamEvent: undefined,
+			},
+		);
+		expect(removed?.onPayload).toBeUndefined();
+		expect(removed?.onResponse).toBeUndefined();
+		expect(removed?.onProviderStreamEvent).toBeUndefined();
+	});
 
 	async function createCacheWarmingSession(populate?: (manager: SessionManager, model: Model<Api>) => void) {
 		const model: Model<Api> = {
